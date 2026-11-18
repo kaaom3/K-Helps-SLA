@@ -333,21 +333,222 @@ window.handleDeleteUploadedFile = async function(fileId) {
             throw new Error(json.error || `Delete failed (${res.status})`);
         }
 
+        if (targetLog.store) {
+            loadedStores[targetLog.store] = false;
+            delete storeVersionsInMem[targetLog.store];
+            await KHelpsCache.del(targetLog.store);
+        }
+        await KHelpsCache.del('meta');
+        serverMetaVersion = '';
+
         await loadDataFromDB();
         updateNavBadges();
         renderUploadLogsTable();
-        setupDateFilters();
-        setupTaskDateFilters();
-        setupCallWeekFilters();
-        setupAbandonedWeekFilters();
-        setupFcrWeekFilters();
-        switchModuleTab(currentActiveModule);
+        await switchModuleTab(currentActiveModule);
 
         alert(`✅ ลบไฟล์ "${targetLog.fileName}" และข้อมูลที่เกี่ยวข้องออกจาก MongoDB เรียบร้อยแล้ว`);
     } catch (err) {
         alert('เกิดข้อผิดพลาดในการลบไฟล์: ' + err.message);
     }
 };
+
+// ─── IndexedDB Smart Cache (Instant Client-Side Hydration) ──────
+const KHELPS_IDB_NAME = 'khelps_analytics_cache_v1';
+const KHELPS_IDB_STORE = 'stores';
+
+const KHelpsCache = {
+    _dbPromise: null,
+    open() {
+        if (!this._dbPromise) {
+            this._dbPromise = new Promise((resolve) => {
+                if (typeof indexedDB === 'undefined') return resolve(null);
+                const req = indexedDB.open(KHELPS_IDB_NAME, 1);
+                req.onupgradeneeded = (e) => {
+                    const db = e.target.result;
+                    if (!db.objectStoreNames.contains(KHELPS_IDB_STORE)) {
+                        db.createObjectStore(KHELPS_IDB_STORE, { keyPath: 'key' });
+                    }
+                };
+                req.onsuccess = () => resolve(req.result);
+                req.onerror = () => resolve(null);
+            });
+        }
+        return this._dbPromise;
+    },
+    async get(key) {
+        try {
+            const db = await this.open();
+            if (!db) return null;
+            return await new Promise((resolve) => {
+                const tx = db.transaction(KHELPS_IDB_STORE, 'readonly');
+                const req = tx.objectStore(KHELPS_IDB_STORE).get(key);
+                req.onsuccess = () => resolve(req.result || null);
+                req.onerror = () => resolve(null);
+            });
+        } catch (e) { return null; }
+    },
+    async set(key, value) {
+        try {
+            const db = await this.open();
+            if (!db) return;
+            await new Promise((resolve) => {
+                const tx = db.transaction(KHELPS_IDB_STORE, 'readwrite');
+                tx.objectStore(KHELPS_IDB_STORE).put({ key, ...value });
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => resolve();
+            });
+        } catch (e) {}
+    },
+    async del(key) {
+        try {
+            const db = await this.open();
+            if (!db) return;
+            await new Promise((resolve) => {
+                const tx = db.transaction(KHELPS_IDB_STORE, 'readwrite');
+                tx.objectStore(KHELPS_IDB_STORE).delete(key);
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => resolve();
+            });
+        } catch (e) {}
+    },
+    async clear() {
+        try {
+            const db = await this.open();
+            if (!db) return;
+            await new Promise((resolve) => {
+                const tx = db.transaction(KHELPS_IDB_STORE, 'readwrite');
+                tx.objectStore(KHELPS_IDB_STORE).clear();
+                tx.oncomplete = () => resolve();
+                tx.onerror = () => resolve();
+            });
+        } catch (e) {}
+    }
+};
+
+// Track per-store load state for Lazy Loading
+const loadedStores = {
+    sessions: false,
+    task_sla: false,
+    call_records: false,
+    abandoned_calls: false,
+    fcr_cases: false
+};
+const storeVersionsInMem = {};
+const storeFetchInFlight = {};
+let serverMetaVersion = '';
+let serverStoreCounts = null;
+
+function applyStoreData(storeName, rawList) {
+    const arr = Array.isArray(rawList) ? rawList : [];
+    if (storeName === 'sessions') {
+        processedData = arr;
+    } else if (storeName === 'task_sla') {
+        processedTaskData = filterValidTasks(arr);
+    } else if (storeName === 'call_records') {
+        processedCallData = arr.map(d => {
+            if (!d.weekKey || !d.weekLabel) {
+                const m = parseCallDateTime(d.callStartTime || d.callStartDate);
+                if (m && m.isValid()) {
+                    const wInfo = computeMonthWeekInfo(m);
+                    d.weekKey = wInfo.weekKey;
+                    d.weekLabel = wInfo.weekLabel;
+                }
+            }
+            return d;
+        });
+        if (loadedStores.abandoned_calls) enrichAbandonedWithCuic();
+    } else if (storeName === 'abandoned_calls') {
+        processedAbandonedData = arr.filter(d => {
+            const sk = String(d.callSkills || d.callRoutedCsq || '').toLowerCase();
+            return sk.includes('khelps_expert');
+        }).map(d => {
+            if (!d.weekKey || !d.weekLabel) {
+                const m = parseCallDateTime(d.callStartTime || d.callStartDate);
+                if (m && m.isValid()) {
+                    const wInfo = computeMonthWeekInfo(m);
+                    d.weekKey = wInfo.weekKey;
+                    d.weekLabel = wInfo.weekLabel;
+                }
+            }
+            return d;
+        });
+        if (loadedStores.call_records) enrichAbandonedWithCuic();
+    } else if (storeName === 'fcr_cases') {
+        processedFcrData = arr.map(d => {
+            if (!d.weekKey || !d.weekLabel) {
+                const m = parseDateSmart(d.opened || d.openedDate);
+                if (m && m.isValid()) {
+                    const wInfo = computeMonthWeekInfo(m);
+                    d.weekKey = wInfo.weekKey;
+                    d.weekLabel = wInfo.weekLabel;
+                }
+            }
+            d.openedBy = d.openedBy || d.assignee || 'Unknown';
+            d.isLeftBase = (d.isLeftBase !== undefined) ? d.isLeftBase : checkFcrLeftBase(d);
+            d.isRightFcr = (d.isRightFcr !== undefined) ? d.isRightFcr : checkFcrRightTarget(d);
+            return d;
+        }).filter(d => d.isLeftBase);
+    }
+    loadedStores[storeName] = true;
+}
+
+async function ensureStoreLoaded(storeName, forceRefresh = false) {
+    if (!forceRefresh && loadedStores[storeName] && (!serverMetaVersion || storeVersionsInMem[storeName] === serverMetaVersion)) {
+        return;
+    }
+    if (storeFetchInFlight[storeName]) {
+        return storeFetchInFlight[storeName];
+    }
+
+    storeFetchInFlight[storeName] = (async () => {
+        try {
+            // 1. Check IndexedDB cache first if version matches
+            if (!forceRefresh && serverMetaVersion) {
+                const cached = await KHelpsCache.get(storeName);
+                if (cached && cached.version === serverMetaVersion && Array.isArray(cached.data)) {
+                    applyStoreData(storeName, cached.data);
+                    storeVersionsInMem[storeName] = serverMetaVersion;
+                    return;
+                }
+            }
+
+            // 2. Fetch single store from Cloud API
+            const res = await fetch(`/api/db?store=${encodeURIComponent(storeName)}`, {
+                method: 'GET',
+                headers: { 'Accept': 'application/json' },
+                cache: 'no-store'
+            });
+            const json = await res.json().catch(() => ({}));
+            if (!res.ok || !json.ok) {
+                throw new Error(json.error || `Failed to load ${storeName} (${res.status})`);
+            }
+
+            const rawData = json.data || [];
+            applyStoreData(storeName, rawData);
+            storeVersionsInMem[storeName] = serverMetaVersion;
+
+            // Save to IndexedDB quietly in background
+            KHelpsCache.set(storeName, { data: rawData, version: serverMetaVersion });
+        } finally {
+            delete storeFetchInFlight[storeName];
+        }
+    })();
+
+    return storeFetchInFlight[storeName];
+}
+
+async function ensureStoresForModule(moduleName, forceRefresh = false) {
+    const required = [];
+    if (moduleName === 'chatSla') required.push('sessions');
+    else if (moduleName === 'taskSla') required.push('task_sla');
+    else if (moduleName === 'callReport') required.push('call_records');
+    else if (moduleName === 'abandonedCall') required.push('abandoned_calls', 'call_records');
+    else if (moduleName === 'fcr' || moduleName === 'fcrAgent') required.push('fcr_cases');
+
+    if (required.length > 0) {
+        await Promise.all(required.map(s => ensureStoreLoaded(s, forceRefresh)));
+    }
+}
 
 // ─── Cloud MongoDB Helpers (Vercel Serverless API) ────────────
 async function saveStoreToCloud(storeName, dataArray) {
@@ -368,6 +569,9 @@ async function saveStoreToCloud(storeName, dataArray) {
             throw new Error(errJson.error || `Cloud DB save failed (${res.status})`);
         }
     }
+    serverMetaVersion = '';
+    await KHelpsCache.del(storeName);
+    await KHelpsCache.del('meta');
 }
 
 async function saveUploadLogToCloud(logDoc) {
@@ -383,6 +587,8 @@ async function saveUploadLogToCloud(logDoc) {
         const errJson = await res.json().catch(() => ({}));
         throw new Error(errJson.error || `Failed to save upload log (${res.status})`);
     }
+    serverMetaVersion = '';
+    await KHelpsCache.del('meta');
 }
 
 async function clearStoreInCloud(storeName) {
@@ -394,74 +600,76 @@ async function clearStoreInCloud(storeName) {
         const errJson = await res.json().catch(() => ({}));
         throw new Error(errJson.error || `Cloud DB clear failed (${res.status})`);
     }
+    serverMetaVersion = '';
+    loadedStores[storeName] = false;
+    delete storeVersionsInMem[storeName];
+    await KHelpsCache.del(storeName);
+    await KHelpsCache.del('meta');
 }
 
-async function loadDataFromDB() {
-    const res = await fetch('/api/db', {
+async function loadDataFromDB(forceRefresh = false) {
+    // 1. Hydrate from IndexedDB immediately if not forceRefresh
+    if (!forceRefresh) {
+        const [cMeta, cSess, cTask, cCall, cAb, cFcr] = await Promise.all([
+            KHelpsCache.get('meta'),
+            KHelpsCache.get('sessions'),
+            KHelpsCache.get('task_sla'),
+            KHelpsCache.get('call_records'),
+            KHelpsCache.get('abandoned_calls'),
+            KHelpsCache.get('fcr_cases')
+        ]);
+        if (cMeta) {
+            uploadLogs = cMeta.uploadLogs || [];
+            serverStoreCounts = cMeta.counts || null;
+            if (cSess?.data) { applyStoreData('sessions', cSess.data); storeVersionsInMem.sessions = cSess.version; }
+            if (cTask?.data) { applyStoreData('task_sla', cTask.data); storeVersionsInMem.task_sla = cTask.version; }
+            if (cCall?.data) { applyStoreData('call_records', cCall.data); storeVersionsInMem.call_records = cCall.version; }
+            if (cAb?.data) { applyStoreData('abandoned_calls', cAb.data); storeVersionsInMem.abandoned_calls = cAb.version; }
+            if (cFcr?.data) { applyStoreData('fcr_cases', cFcr.data); storeVersionsInMem.fcr_cases = cFcr.version; }
+        }
+    }
+
+    // 2. Fetch ultra-lightweight metadata & version (~3 KB, <150ms)
+    const metaRes = await fetch('/api/db?action=meta', {
         method: 'GET',
         headers: { 'Accept': 'application/json' },
         cache: 'no-store'
     });
-    const json = await res.json().catch(() => ({}));
-    if (!res.ok || !json.ok) {
-        updateDbStatusUI(false, json.error || `HTTP ${res.status}`);
-        throw new Error(json.error || `ไม่สามารถดึงข้อมูลจาก MongoDB ได้ (${res.status})`);
+    const metaJson = await metaRes.json().catch(() => ({}));
+    if (!metaRes.ok || !metaJson.ok) {
+        updateDbStatusUI(false, metaJson.error || `HTTP ${metaRes.status}`);
+        throw new Error(metaJson.error || `ไม่สามารถดึงข้อมูลจาก MongoDB ได้ (${metaRes.status})`);
     }
 
     updateDbStatusUI(true);
-    processedData = json.chatSla || [];
-    processedTaskData = filterValidTasks(json.taskSla || []);
-    processedCallData = (json.callReport || []).map(d => {
-        const m = parseCallDateTime(d.callStartTime || d.callStartDate);
-        if (m && m.isValid()) {
-            const wInfo = computeMonthWeekInfo(m);
-            d.weekKey = wInfo.weekKey;
-            d.weekLabel = wInfo.weekLabel;
+    serverMetaVersion = metaJson.version || '';
+    serverStoreCounts = metaJson.counts || null;
+    uploadLogs = metaJson.uploadLogs || [];
+    await KHelpsCache.set('meta', { version: serverMetaVersion, counts: serverStoreCounts, uploadLogs });
+
+    // 3. Determine initial tab based on available counts and load ONLY its store
+    let targetModule = currentActiveModule || 'chatSla';
+    if (serverStoreCounts) {
+        if ((serverStoreCounts.sessions || 0) === 0) {
+            if ((serverStoreCounts.call_records || 0) > 0 && (serverStoreCounts.task_sla || 0) === 0) targetModule = 'callReport';
+            else if ((serverStoreCounts.abandoned_calls || 0) > 0 && (serverStoreCounts.task_sla || 0) === 0) targetModule = 'abandonedCall';
+            else if ((serverStoreCounts.fcr_cases || 0) > 0 && (serverStoreCounts.task_sla || 0) === 0) targetModule = 'fcr';
+            else if ((serverStoreCounts.task_sla || 0) > 0) targetModule = 'taskSla';
         }
-        return d;
-    });
-    // เอาเฉพาะ Call Skills / CSQ ที่เป็น Khelps_Expert เท่านั้น
-    processedAbandonedData = (json.abandonedCalls || []).filter(d => {
-        const sk = String(d.callSkills || d.callRoutedCsq || '').toLowerCase();
-        return sk.includes('khelps_expert');
-    }).map(d => {
-        const m = parseCallDateTime(d.callStartTime || d.callStartDate);
-        if (m && m.isValid()) {
-            const wInfo = computeMonthWeekInfo(m);
-            d.weekKey = wInfo.weekKey;
-            d.weekLabel = wInfo.weekLabel;
-        }
-        return d;
-    });
-    processedFcrData = (json.fcrCases || []).map(d => {
-        const m = parseDateSmart(d.opened || d.openedDate);
-        if (m && m.isValid()) {
-            const wInfo = computeMonthWeekInfo(m);
-            d.weekKey = wInfo.weekKey;
-            d.weekLabel = wInfo.weekLabel;
-        }
-        d.openedBy = d.openedBy || d.assignee || 'Unknown';
-        d.isLeftBase = checkFcrLeftBase(d);
-        d.isRightFcr = checkFcrRightTarget(d);
-        return d;
-    }).filter(d => d.isLeftBase);
-    uploadLogs = json.uploadLogs || [];
-    enrichAbandonedWithCuic();
+    }
+    await ensureStoresForModule(targetModule, forceRefresh);
 }
 
 window.syncFromCloudDB = async function() {
     const btn = document.getElementById('refreshCloudBtn');
     if (btn) btn.classList.add('opacity-50', 'pointer-events-none');
     try {
-        await loadDataFromDB();
+        await KHelpsCache.clear();
+        Object.keys(loadedStores).forEach(k => { loadedStores[k] = false; delete storeVersionsInMem[k]; });
+        await loadDataFromDB(true);
         updateNavBadges();
         renderUploadLogsTable();
-        setupDateFilters();
-        setupTaskDateFilters();
-        setupCallWeekFilters();
-        setupAbandonedWeekFilters();
-        setupFcrWeekFilters();
-        switchModuleTab(currentActiveModule);
+        await switchModuleTab(currentActiveModule);
     } catch (e) {
         alert('ไม่สามารถซิงค์ข้อมูลจาก MongoDB ได้: ' + e.message);
     } finally {
@@ -675,7 +883,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 });
 
 // ─── Module Tab Switching ────────────────────────────────────
-function switchModuleTab(moduleName) {
+async function switchModuleTab(moduleName) {
     currentActiveModule = moduleName;
 
     const tabChat = document.getElementById('tabBtnChatSla');
@@ -698,30 +906,49 @@ function switchModuleTab(moduleName) {
         tabChat?.classList.add('active');
         viewChat?.classList.remove('hidden');
         if (clearBtnText) clearBtnText.textContent = 'Clear Chat DB';
-        setupDateFilters();
-        updateDashboardView();
     } else if (moduleName === 'taskSla') {
         tabTask?.classList.add('active');
         viewTask?.classList.remove('hidden');
         if (clearBtnText) clearBtnText.textContent = 'Clear Task DB';
-        setupTaskDateFilters();
-        updateTaskDashboardView();
     } else if (moduleName === 'callReport') {
         tabCall?.classList.add('active');
         viewCall?.classList.remove('hidden');
         if (clearBtnText) clearBtnText.textContent = 'Clear Call DB';
-        setupCallWeekFilters();
-        updateCallDashboardView();
     } else if (moduleName === 'abandonedCall') {
         tabAbandoned?.classList.add('active');
         viewAbandoned?.classList.remove('hidden');
         if (clearBtnText) clearBtnText.textContent = 'Clear Abandoned DB';
-        setupAbandonedWeekFilters();
-        updateAbandonedDashboardView();
     } else if (moduleName === 'fcr' || moduleName === 'fcrAgent') {
         tabFcr?.classList.add('active');
         viewFcr?.classList.remove('hidden');
         if (clearBtnText) clearBtnText.textContent = 'Clear FCR DB';
+    }
+
+    // Lazy-load the required store(s) for this module if not yet loaded
+    try {
+        document.body.style.cursor = 'wait';
+        await ensureStoresForModule(moduleName);
+        if (currentActiveModule !== moduleName) return;
+        updateNavBadges();
+    } catch (e) {
+        console.error(`Error lazy-loading ${moduleName}:`, e);
+    } finally {
+        document.body.style.cursor = '';
+    }
+
+    if (moduleName === 'chatSla') {
+        setupDateFilters();
+        updateDashboardView();
+    } else if (moduleName === 'taskSla') {
+        setupTaskDateFilters();
+        updateTaskDashboardView();
+    } else if (moduleName === 'callReport') {
+        setupCallWeekFilters();
+        updateCallDashboardView();
+    } else if (moduleName === 'abandonedCall') {
+        setupAbandonedWeekFilters();
+        updateAbandonedDashboardView();
+    } else if (moduleName === 'fcr' || moduleName === 'fcrAgent') {
         setupFcrWeekFilters();
         if (moduleName === 'fcrAgent') {
             setFcrViewMode('agent');
@@ -738,26 +965,33 @@ function updateNavBadges() {
     const abBadge = document.getElementById('navBadgeAbandoned');
     const fcrBadge = document.getElementById('navBadgeFcr');
     const fcrAgentBadge = document.getElementById('navBadgeFcrAgent');
+
+    const chatCount = loadedStores.sessions ? processedData.length : (serverStoreCounts?.sessions || 0);
+    const taskCount = loadedStores.task_sla ? processedTaskData.length : (serverStoreCounts?.task_sla || 0);
+    const activeCallData = getFilteredCallRecords();
+    const callCount = loadedStores.call_records ? activeCallData.length : (serverStoreCounts?.call_records || 0);
+    const abCount = loadedStores.abandoned_calls ? processedAbandonedData.length : (serverStoreCounts?.abandoned_calls || 0);
+    const fcrCount = loadedStores.fcr_cases ? processedFcrData.length : (serverStoreCounts?.fcr_cases || 0);
+
     if (chatBadge) {
-        chatBadge.textContent = processedData.length;
-        chatBadge.classList.toggle('hidden', processedData.length === 0);
+        chatBadge.textContent = chatCount;
+        chatBadge.classList.toggle('hidden', chatCount === 0);
     }
     if (taskBadge) {
-        taskBadge.textContent = processedTaskData.length;
-        taskBadge.classList.toggle('hidden', processedTaskData.length === 0);
+        taskBadge.textContent = taskCount;
+        taskBadge.classList.toggle('hidden', taskCount === 0);
     }
-    const activeCallData = getFilteredCallRecords();
     if (callBadge) {
-        callBadge.textContent = activeCallData.length;
-        callBadge.classList.toggle('hidden', activeCallData.length === 0);
+        callBadge.textContent = callCount;
+        callBadge.classList.toggle('hidden', callCount === 0);
     }
     if (abBadge) {
-        abBadge.textContent = processedAbandonedData.length;
-        abBadge.classList.toggle('hidden', processedAbandonedData.length === 0);
+        abBadge.textContent = abCount;
+        abBadge.classList.toggle('hidden', abCount === 0);
     }
     if (fcrBadge) {
-        fcrBadge.textContent = processedFcrData.length;
-        fcrBadge.classList.toggle('hidden', processedFcrData.length === 0);
+        fcrBadge.textContent = fcrCount;
+        fcrBadge.classList.toggle('hidden', fcrCount === 0);
     }
     if (fcrAgentBadge) {
         const targetAgents = new Set(
@@ -773,11 +1007,11 @@ function updateNavBadges() {
     const dropCallBadge = document.getElementById('clearCallCountBadge');
     const dropAbandonedBadge = document.getElementById('clearAbandonedCountBadge');
     const dropFcrBadge = document.getElementById('clearFcrCountBadge');
-    if (dropChatBadge) dropChatBadge.textContent = processedData.length;
-    if (dropTaskBadge) dropTaskBadge.textContent = processedTaskData.length;
-    if (dropCallBadge) dropCallBadge.textContent = activeCallData.length;
-    if (dropAbandonedBadge) dropAbandonedBadge.textContent = processedAbandonedData.length;
-    if (dropFcrBadge) dropFcrBadge.textContent = processedFcrData.length;
+    if (dropChatBadge) dropChatBadge.textContent = chatCount;
+    if (dropTaskBadge) dropTaskBadge.textContent = taskCount;
+    if (dropCallBadge) dropCallBadge.textContent = callCount;
+    if (dropAbandonedBadge) dropAbandonedBadge.textContent = abCount;
+    if (dropFcrBadge) dropFcrBadge.textContent = fcrCount;
 
     const fileBadge = document.getElementById('fileLogCountBadge');
     if (fileBadge) fileBadge.textContent = uploadLogs.length;
@@ -893,14 +1127,20 @@ function showDashboard() {
     updateNavBadges();
     renderUploadLogsTable();
 
+    const cntChat = loadedStores.sessions ? processedData.length : (serverStoreCounts?.sessions || 0);
+    const cntTask = loadedStores.task_sla ? processedTaskData.length : (serverStoreCounts?.task_sla || 0);
+    const cntCall = loadedStores.call_records ? processedCallData.length : (serverStoreCounts?.call_records || 0);
+    const cntAb = loadedStores.abandoned_calls ? processedAbandonedData.length : (serverStoreCounts?.abandoned_calls || 0);
+    const cntFcr = loadedStores.fcr_cases ? processedFcrData.length : (serverStoreCounts?.fcr_cases || 0);
+
     // Auto-select tab with data
-    if (processedCallData.length > 0 && processedData.length === 0 && processedTaskData.length === 0) {
+    if (cntCall > 0 && cntChat === 0 && cntTask === 0) {
         switchModuleTab('callReport');
-    } else if (processedAbandonedData.length > 0 && processedData.length === 0 && processedTaskData.length === 0 && processedCallData.length === 0) {
+    } else if (cntAb > 0 && cntChat === 0 && cntTask === 0 && cntCall === 0) {
         switchModuleTab('abandonedCall');
-    } else if (processedFcrData.length > 0 && processedData.length === 0 && processedTaskData.length === 0 && processedCallData.length === 0) {
+    } else if (cntFcr > 0 && cntChat === 0 && cntTask === 0 && cntCall === 0) {
         switchModuleTab('fcr');
-    } else if (processedTaskData.length > 0 && processedData.length === 0) {
+    } else if (cntTask > 0 && cntChat === 0) {
         switchModuleTab('taskSla');
     } else {
         switchModuleTab('chatSla');
@@ -1581,41 +1821,69 @@ function parseAbandonedReportRows(rawData) {
 }
 
 function enrichAbandonedWithCuic() {
+    const byStartAni = new Map();
+    const byEndAni = new Map();
+    const byStartTime = new Map();
+    const byDateAni = new Map();
+
     processedCallData.forEach(c => {
         const dispStr = String(c.contactDisposition || '').trim();
         c.isCuicAbandoned = (dispStr === '1' || dispStr === '1.0');
         c.isMatchedAbandonedReport = false;
         c.abandonedCallSkills = '';
         c.timeToAbandonFormatted = '';
+
+        const kStartAni = `${c.callStartTime}|${c.callingNumber}`;
+        if (!byStartAni.has(kStartAni)) byStartAni.set(kStartAni, c);
+
+        if (c.callEndTime) {
+            const kEndAni = `${c.callEndTime}|${c.callingNumber}`;
+            if (!byEndAni.has(kEndAni)) byEndAni.set(kEndAni, c);
+        }
+
+        if (!byStartTime.has(c.callStartTime)) byStartTime.set(c.callStartTime, []);
+        byStartTime.get(c.callStartTime).push(c);
+
+        if (c.callStartDate && c.callingNumber) {
+            const kDateAni = `${c.callStartDate}|${c.callingNumber}`;
+            if (!byDateAni.has(kDateAni)) byDateAni.set(kDateAni, []);
+            byDateAni.get(kDateAni).push(c);
+        }
     });
 
     processedAbandonedData.forEach(ab => {
         // 1. Exact match by Call Start Time + Calling Number (ANI)
-        let match = processedCallData.find(c =>
-            c.callStartTime === ab.callStartTime && c.callingNumber === ab.callAni
-        );
+        let match = byStartAni.get(`${ab.callStartTime}|${ab.callAni}`);
+
         // 2. Match by Call End Time == Call Abandon Time + Calling Number
         if (!match && ab.callAbandonTime) {
-            match = processedCallData.find(c =>
-                c.callEndTime === ab.callAbandonTime && c.callingNumber === ab.callAni
-            );
+            match = byEndAni.get(`${ab.callAbandonTime}|${ab.callAni}`);
         }
+
         // 3. Match by Call Start Time + Agent Name
         if (!match) {
-            match = processedCallData.find(c =>
-                c.callStartTime === ab.callStartTime &&
-                (ab.agentName.toLowerCase().includes(c.agentName.toLowerCase()) ||
-                 c.agentName.toLowerCase().includes(ab.agentName.toLowerCase()))
-            );
+            const candidates = byStartTime.get(ab.callStartTime);
+            if (candidates) {
+                const abAg = ab.agentName.toLowerCase();
+                match = candidates.find(c => {
+                    const cAg = c.agentName.toLowerCase();
+                    return abAg.includes(cAg) || cAg.includes(abAg);
+                });
+            }
         }
+
         // 4. Near-time match (within ±15 seconds) on same date & same ANI
-        if (!match && ab.callAni) {
-            const abStartM = moment(ab.callStartTime, 'YYYY-MM-DD HH:mm:ss');
-            match = processedCallData.find(c => {
-                if (c.callStartDate !== ab.callStartDate || c.callingNumber !== ab.callAni) return false;
-                const cStartM = moment(c.callStartTime, 'YYYY-MM-DD HH:mm:ss');
-                return Math.abs(cStartM.diff(abStartM, 'seconds')) <= 15;
-            });
+        if (!match && ab.callAni && ab.callStartDate) {
+            const candidates = byDateAni.get(`${ab.callStartDate}|${ab.callAni}`);
+            if (candidates && candidates.length) {
+                const abMs = Date.parse(String(ab.callStartTime || '').replace(' ', 'T'));
+                if (!isNaN(abMs)) {
+                    match = candidates.find(c => {
+                        const cMs = Date.parse(String(c.callStartTime || '').replace(' ', 'T'));
+                        return !isNaN(cMs) && Math.abs(cMs - abMs) <= 15000;
+                    });
+                }
+            }
         }
 
         if (match) {

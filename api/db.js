@@ -77,22 +77,62 @@ module.exports = async function handler(req, res) {
 
         const db = await getDatabase();
 
-        // ─── GET: Load all collections & upload logs (Public Read) ─
+        // ─── GET: Metadata / Single-Store / Full Load ───────────
         if (req.method === 'GET') {
+            // Fast Metadata & Counts Endpoint (Tiny payload ~2-5 KB, < 100ms)
+            if (req.query?.action === 'meta') {
+                const [
+                    uploadLogs,
+                    sessionsCount,
+                    taskSlaCount,
+                    callRecordsCount,
+                    abandonedCount,
+                    fcrCount
+                ] = await Promise.all([
+                    db.collection('upload_logs').find({}).sort({ uploadedAt: -1 }).toArray(),
+                    db.collection('sessions').estimatedDocumentCount(),
+                    db.collection('task_sla').estimatedDocumentCount(),
+                    db.collection('call_records').estimatedDocumentCount(),
+                    db.collection('abandoned_calls').countDocuments({
+                        $or: [{ callSkills: /khelps_expert/i }, { callRoutedCsq: /khelps_expert/i }]
+                    }),
+                    db.collection('fcr_cases').estimatedDocumentCount()
+                ]);
+
+                uploadLogs.forEach(log => {
+                    if (log.store === 'abandoned_calls' || log.moduleType === 'abandoned') {
+                        log.moduleLabel = 'Call Back (ABN Call of Ex)';
+                        log.recordCount = abandonedCount;
+                    }
+                });
+
+                const latestLog = uploadLogs[0]?.uploadedAt || 'none';
+                const counts = {
+                    sessions: sessionsCount,
+                    task_sla: taskSlaCount,
+                    call_records: callRecordsCount,
+                    abandoned_calls: abandonedCount,
+                    fcr_cases: fcrCount
+                };
+                const version = `${latestLog}|${sessionsCount}|${taskSlaCount}|${callRecordsCount}|${abandonedCount}|${fcrCount}`;
+
+                return res.status(200).json({
+                    ok: true,
+                    mode: 'mongodb',
+                    version,
+                    counts,
+                    uploadLogs
+                });
+            }
+
             const targetStore = req.query?.store;
             if (targetStore && VALID_STORES[targetStore]) {
                 const filter = targetStore === 'abandoned_calls'
                     ? { $or: [{ callSkills: /khelps_expert/i }, { callRoutedCsq: /khelps_expert/i }] }
                     : {};
                 const docs = await db.collection(targetStore).find(filter).toArray();
-                return res.status(200).json({ ok: true, mode: 'mongodb', data: docs });
+                return res.status(200).json({ ok: true, mode: 'mongodb', store: targetStore, data: docs });
             }
-
-            // Ensure abandoned_calls only keeps Khelps_Expert records in DB
-            await db.collection('abandoned_calls').deleteMany({
-                callSkills: { $not: /khelps_expert/i },
-                callRoutedCsq: { $not: /khelps_expert/i }
-            }).catch(() => {});
 
             const [chatSla, taskSla, callReport, abandonedCalls, fcrCases, uploadLogs] = await Promise.all([
                 db.collection('sessions').find({}).toArray(),
