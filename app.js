@@ -69,8 +69,28 @@ let callFilterWeek = 'all'; // Kept for backwards compatibility ('all', weekKey,
 let lastCallComparisonSummaryText = ''; // Stored formatted text for clipboard copying
 let callFilterRing = 'all'; // 'all', '12s', 'normal'
 let callViewMode = 'comparison'; // 'comparison' or 'details'
+let abandonedFilterMonth = 'all'; // 'all' or 'YYYY-MM'
 let abandonedFilterWeek = 'all'; // 'all' or weekKey (for Abandoned Khelps_Expert tab)
+let fcrFilterMonth = 'all';       // 'all' or 'YYYY-MM'
 let fcrFilterWeek = 'all';       // 'all' or weekKey
+
+function extractMonthKey(rec, fallbackField) {
+    if (rec && rec.weekKey && /^\d{4}-\d{2}/.test(rec.weekKey)) {
+        return rec.weekKey.slice(0, 7);
+    }
+    const raw = rec && rec[fallbackField] ? String(rec[fallbackField]).trim() : '';
+    if (/^\d{4}-\d{2}/.test(raw)) return raw.slice(0, 7);
+    return 'Unknown';
+}
+
+function formatMonthKeyThai(monthKey) {
+    if (!monthKey || monthKey === 'Unknown' || !/^\d{4}-\d{2}$/.test(monthKey)) return monthKey || 'ไม่ระบุเดือน';
+    const THAI_MONTHS = ['ม.ค.', 'ก.พ.', 'มี.ค.', 'เม.ย.', 'พ.ค.', 'มิ.ย.', 'ก.ค.', 'ส.ค.', 'ก.ย.', 'ต.ค.', 'พ.ย.', 'ธ.ค.'];
+    const [yr, mo] = monthKey.split('-');
+    const idx = parseInt(mo, 10) - 1;
+    const mName = THAI_MONTHS[idx] || mo;
+    return `${mName} ${yr}`;
+}
 let fcrFilterChannelGroup = 'all'; // 'all', 'voice', 'line', 'other'
 let fcrFilterStatus = 'all';     // 'all', 'fcr', 'non_fcr'
 let fcrViewMode = 'channel';     // 'channel' or 'agent'
@@ -3720,33 +3740,65 @@ function isCuicExpertRecord(c) {
 }
 
 function setupAbandonedWeekFilters() {
+    const monthContainer = document.getElementById('abandonedMonthPills');
     const container = document.getElementById('abandonedWeekPills');
-    if (!container) return;
 
+    const monthMap = new Map();
     const weekMap = new Map();
-    // Collect weeks from Khelps_Expert Abandoned rows and Khelps_Expert CUIC rows
+
+    // Collect months & weeks from Khelps_Expert Abandoned rows and Khelps_Expert CUIC rows
     processedAbandonedData.filter(isExpertSkillRecord).forEach(d => {
-        if (!weekMap.has(d.weekKey)) {
-            weekMap.set(d.weekKey, { key: d.weekKey, label: d.weekLabel || d.weekKey, abCount: 0 });
+        const mk = extractMonthKey(d, 'callStartDate');
+        if (!monthMap.has(mk)) monthMap.set(mk, { key: mk, label: formatMonthKeyThai(mk), abCount: 0 });
+        monthMap.get(mk).abCount++;
+
+        if (abandonedFilterMonth === 'all' || mk === abandonedFilterMonth) {
+            if (!weekMap.has(d.weekKey)) {
+                weekMap.set(d.weekKey, { key: d.weekKey, label: d.weekLabel || d.weekKey, abCount: 0 });
+            }
+            weekMap.get(d.weekKey).abCount++;
         }
-        weekMap.get(d.weekKey).abCount++;
     });
 
     processedCallData.filter(isCuicExpertRecord).forEach(c => {
-        if (!weekMap.has(c.weekKey)) {
-            weekMap.set(c.weekKey, { key: c.weekKey, label: c.weekLabel || c.weekKey, abCount: 0 });
+        const mk = extractMonthKey(c, 'callStartDate');
+        if (!monthMap.has(mk)) monthMap.set(mk, { key: mk, label: formatMonthKeyThai(mk), abCount: 0 });
+
+        if (abandonedFilterMonth === 'all' || mk === abandonedFilterMonth) {
+            if (!weekMap.has(c.weekKey)) {
+                weekMap.set(c.weekKey, { key: c.weekKey, label: c.weekLabel || c.weekKey, abCount: 0 });
+            }
         }
     });
 
-    const sortedWeeks = Array.from(weekMap.values()).sort((a, b) => a.key.localeCompare(b.key));
+    if (monthContainer) {
+        const sortedMonths = Array.from(monthMap.values()).sort((a, b) => a.key.localeCompare(b.key));
+        let mHtml = `<button class="quick-filter-btn ${abandonedFilterMonth === 'all' ? 'active' : ''}" data-month="all" onclick="setAbandonedMonthFilter('all')">All Months (ทุกเดือน)</button>`;
+        sortedMonths.forEach(m => {
+            const badge = m.abCount > 0 ? ` <span class="text-amber-700 font-bold">(${m.abCount} 📵)</span>` : '';
+            mHtml += `<button class="quick-filter-btn ${abandonedFilterMonth === m.key ? 'active' : ''}" data-month="${m.key}" onclick="setAbandonedMonthFilter('${m.key}')">${m.label}${badge}</button>`;
+        });
+        monthContainer.innerHTML = mHtml;
+    }
 
-    let html = `<button class="quick-filter-btn ${abandonedFilterWeek === 'all' ? 'active' : ''}" data-week="all" onclick="setAbandonedWeekFilter('all')">All Weeks (ผลรวมทั้งหมด)</button>`;
-    sortedWeeks.forEach(w => {
-        const badge = w.abCount > 0 ? ` <span class="text-amber-700 font-bold">(${w.abCount} 📵)</span>` : '';
-        html += `<button class="quick-filter-btn ${abandonedFilterWeek === w.key ? 'active' : ''}" data-week="${w.key}" onclick="setAbandonedWeekFilter('${w.key}')">${w.label}${badge}</button>`;
-    });
-    container.innerHTML = html;
+    if (container) {
+        const sortedWeeks = Array.from(weekMap.values()).sort((a, b) => a.key.localeCompare(b.key));
+        const allWeeksLabel = abandonedFilterMonth === 'all' ? 'All Weeks (ผลรวมทั้งหมด)' : `All Weeks (${formatMonthKeyThai(abandonedFilterMonth)})`;
+        let html = `<button class="quick-filter-btn ${abandonedFilterWeek === 'all' ? 'active' : ''}" data-week="all" onclick="setAbandonedWeekFilter('all')">${allWeeksLabel}</button>`;
+        sortedWeeks.forEach(w => {
+            const badge = w.abCount > 0 ? ` <span class="text-amber-700 font-bold">(${w.abCount} 📵)</span>` : '';
+            html += `<button class="quick-filter-btn ${abandonedFilterWeek === w.key ? 'active' : ''}" data-week="${w.key}" onclick="setAbandonedWeekFilter('${w.key}')">${w.label}${badge}</button>`;
+        });
+        container.innerHTML = html;
+    }
 }
+
+window.setAbandonedMonthFilter = function(monthKey) {
+    abandonedFilterMonth = monthKey;
+    abandonedFilterWeek = 'all';
+    setupAbandonedWeekFilters();
+    updateAbandonedDashboardView();
+};
 
 window.setAbandonedWeekFilter = function(weekKey) {
     abandonedFilterWeek = weekKey;
@@ -3772,12 +3824,18 @@ function updateAbandonedDashboardView() {
 
     // 1. กรองเฉพาะ Call Skills / CSQ = Khelps_Expert เท่านั้น
     let expertAbList = processedAbandonedData.filter(isExpertSkillRecord);
+    if (abandonedFilterMonth !== 'all') {
+        expertAbList = expertAbList.filter(d => extractMonthKey(d, 'callStartDate') === abandonedFilterMonth);
+    }
     if (abandonedFilterWeek !== 'all') {
         expertAbList = expertAbList.filter(d => d.weekKey === abandonedFilterWeek);
     }
 
     // 2. กรองข้อมูล CUIC เฉพาะ CSQ / Application = Khelps_Expert เท่านั้น
     let cuicExpertList = processedCallData.filter(isCuicExpertRecord);
+    if (abandonedFilterMonth !== 'all') {
+        cuicExpertList = cuicExpertList.filter(c => extractMonthKey(c, 'callStartDate') === abandonedFilterMonth);
+    }
     if (abandonedFilterWeek !== 'all') {
         cuicExpertList = cuicExpertList.filter(c => c.weekKey === abandonedFilterWeek);
     }
@@ -4119,30 +4177,62 @@ function parseFcrRows(rawData) {
 }
 
 function setupFcrWeekFilters() {
+    const monthContainer = document.getElementById('fcrMonthPills');
     const container = document.getElementById('fcrWeekPills');
-    if (!container) return;
 
+    const monthMap = new Map();
     const weekMap = new Map();
+
     processedFcrData.forEach(d => {
-        if (!weekMap.has(d.weekKey)) {
-            weekMap.set(d.weekKey, { key: d.weekKey, label: d.weekLabel || d.weekKey, total: 0, fcr: 0 });
+        const mk = extractMonthKey(d, 'openedDate');
+        if (!monthMap.has(mk)) {
+            monthMap.set(mk, { key: mk, label: formatMonthKeyThai(mk), total: 0, fcr: 0 });
         }
-        const w = weekMap.get(d.weekKey);
-        w.total++;
-        if (d.isRightFcr) w.fcr++;
+        const mObj = monthMap.get(mk);
+        mObj.total++;
+        if (d.isRightFcr) mObj.fcr++;
+
+        if (fcrFilterMonth === 'all' || mk === fcrFilterMonth) {
+            if (!weekMap.has(d.weekKey)) {
+                weekMap.set(d.weekKey, { key: d.weekKey, label: d.weekLabel || d.weekKey, total: 0, fcr: 0 });
+            }
+            const w = weekMap.get(d.weekKey);
+            w.total++;
+            if (d.isRightFcr) w.fcr++;
+        }
     });
 
-    const sortedWeeks = Array.from(weekMap.values()).sort((a, b) => a.key.localeCompare(b.key));
+    if (monthContainer) {
+        const sortedMonths = Array.from(monthMap.values()).sort((a, b) => a.key.localeCompare(b.key));
+        let mHtml = `<button class="quick-filter-btn ${fcrFilterMonth === 'all' ? 'active' : ''}" data-month="all" onclick="setFcrMonthFilter('all')">All Months (ทุกเดือน)</button>`;
+        sortedMonths.forEach(m => {
+            const pct = m.total > 0 ? Math.round((m.fcr / m.total) * 100) : 0;
+            const badgeColor = pct > 90 ? 'text-teal-700' : 'text-red-600';
+            mHtml += `<button class="quick-filter-btn ${fcrFilterMonth === m.key ? 'active' : ''}" data-month="${m.key}" onclick="setFcrMonthFilter('${m.key}')">${m.label} <span class="${badgeColor} font-bold">(${pct}%)</span></button>`;
+        });
+        monthContainer.innerHTML = mHtml;
+    }
 
-    let html = `<button class="quick-filter-btn ${fcrFilterWeek === 'all' ? 'active' : ''}" data-week="all" onclick="setFcrWeekFilter('all')">All Weeks (ผลรวมทั้งหมด)</button>`;
-    sortedWeeks.forEach(w => {
-        const pct = w.total > 0 ? Math.round((w.fcr / w.total) * 100) : 0;
-        const badgeColor = pct > 90 ? 'text-teal-700' : 'text-red-600';
-        html += `<button class="quick-filter-btn ${fcrFilterWeek === w.key ? 'active' : ''}" data-week="${w.key}" onclick="setFcrWeekFilter('${w.key}')">${w.label} <span class="${badgeColor} font-bold">(${pct}%)</span></button>`;
-    });
-
-    container.innerHTML = html;
+    if (container) {
+        const sortedWeeks = Array.from(weekMap.values()).sort((a, b) => a.key.localeCompare(b.key));
+        const allWeeksLabel = fcrFilterMonth === 'all' ? 'All Weeks (ผลรวมทั้งหมด)' : `All Weeks (${formatMonthKeyThai(fcrFilterMonth)})`;
+        let html = `<button class="quick-filter-btn ${fcrFilterWeek === 'all' ? 'active' : ''}" data-week="all" onclick="setFcrWeekFilter('all')">${allWeeksLabel}</button>`;
+        sortedWeeks.forEach(w => {
+            const pct = w.total > 0 ? Math.round((w.fcr / w.total) * 100) : 0;
+            const badgeColor = pct > 90 ? 'text-teal-700' : 'text-red-600';
+            html += `<button class="quick-filter-btn ${fcrFilterWeek === w.key ? 'active' : ''}" data-week="${w.key}" onclick="setFcrWeekFilter('${w.key}')">${w.label} <span class="${badgeColor} font-bold">(${pct}%)</span></button>`;
+        });
+        container.innerHTML = html;
+    }
 }
+
+window.setFcrMonthFilter = function(monthKey) {
+    fcrTablePage = 1;
+    fcrFilterMonth = monthKey;
+    fcrFilterWeek = 'all';
+    setupFcrWeekFilters();
+    updateFcrDashboardView();
+};
 
 window.setFcrWeekFilter = function(weekKey) {
     fcrTablePage = 1;
@@ -4303,8 +4393,11 @@ window.gotoFcrTablePage = function(page) {
 };
 
 function updateFcrDashboardView() {
-    // 1. Base filter by selected Week
+    // 1. Base filter by selected Month & Week
     let weekFiltered = processedFcrData.filter(d => d.isLeftBase);
+    if (fcrFilterMonth !== 'all') {
+        weekFiltered = weekFiltered.filter(d => extractMonthKey(d, 'openedDate') === fcrFilterMonth);
+    }
     if (fcrFilterWeek !== 'all') {
         weekFiltered = weekFiltered.filter(d => d.weekKey === fcrFilterWeek);
     }

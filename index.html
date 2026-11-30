@@ -1004,13 +1004,27 @@
                 
                 <!-- FILTER & CONTROLS BAR (Abandoned Call - Khelps_Expert) -->
                 <div class="bg-white rounded-xl shadow-xs border border-gray-100 px-5 py-3 mb-5 flex flex-wrap items-center justify-between gap-y-3 gap-x-6">
-                    <div class="flex items-center gap-3 flex-wrap">
-                        <div class="flex items-center gap-2 shrink-0">
-                            <svg class="w-4 h-4 text-amber-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
-                            <span class="text-[11px] font-bold text-gray-700 uppercase tracking-wider">เลือกสัปดาห์ (Week):</span>
+                    <div class="flex flex-col gap-2.5 flex-1">
+                        <!-- Month Filter -->
+                        <div class="flex items-center gap-3 flex-wrap">
+                            <div class="flex items-center gap-2 shrink-0">
+                                <svg class="w-4 h-4 text-amber-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+                                <span class="text-[11px] font-bold text-gray-700 uppercase tracking-wider">เลือกเดือน (Month):</span>
+                            </div>
+                            <div class="flex items-center gap-1.5 flex-wrap" id="abandonedMonthPills">
+                                <button class="quick-filter-btn active" data-month="all" onclick="setAbandonedMonthFilter('all')">All Months (ทุกเดือน)</button>
+                            </div>
                         </div>
-                        <div class="flex items-center gap-1.5 flex-wrap" id="abandonedWeekPills">
-                            <button class="quick-filter-btn active" data-week="all" onclick="setAbandonedWeekFilter('all')">All Weeks (ผลรวมทั้งหมด)</button>
+
+                        <!-- Week Filter -->
+                        <div class="flex items-center gap-3 flex-wrap">
+                            <div class="flex items-center gap-2 shrink-0">
+                                <svg class="w-4 h-4 text-amber-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+                                <span class="text-[11px] font-bold text-gray-700 uppercase tracking-wider">เลือกสัปดาห์ (Week):</span>
+                            </div>
+                            <div class="flex items-center gap-1.5 flex-wrap" id="abandonedWeekPills">
+                                <button class="quick-filter-btn active" data-week="all" onclick="setAbandonedWeekFilter('all')">All Weeks (ผลรวมทั้งหมด)</button>
+                            </div>
                         </div>
                     </div>
 
@@ -1204,6 +1218,19 @@
 
                 <!-- TOP FILTER BAR (FCR) -->
                 <div class="bg-white rounded-xl shadow-xs border border-gray-100 px-5 py-3 mb-5 flex flex-col gap-3">
+                    <!-- Row 0: Month Filters -->
+                    <div class="flex flex-wrap items-center justify-between gap-4 border-b border-gray-100 pb-2.5">
+                        <div class="flex items-center gap-2 flex-wrap">
+                            <div class="flex items-center gap-1.5 mr-1">
+                                <svg class="w-4 h-4 text-teal-600" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M8 7V3m8 4V3m-9 8h10M5 21h14a2 2 0 002-2V7a2 2 0 00-2-2H5a2 2 0 00-2 2v12a2 2 0 002 2z"/></svg>
+                                <span class="text-[11px] font-bold text-gray-700 uppercase tracking-wider">Month Filter:</span>
+                            </div>
+                            <div class="flex items-center gap-1.5 flex-wrap" id="fcrMonthPills">
+                                <button class="quick-filter-btn active" data-month="all" onclick="setFcrMonthFilter('all')">All Months (ทุกเดือน)</button>
+                            </div>
+                        </div>
+                    </div>
+
                     <!-- Row 1: Week Filters & Channel Group Filters -->
                     <div class="flex flex-wrap items-center justify-between gap-4">
                         <div class="flex items-center gap-2 flex-wrap">
@@ -1628,6 +1655,6 @@
         </div>
     </div>
 
-    <script src="app.js?v=20261118_1700"></script>
+    <script src="app.js?v=20261130_1400"></script>
 </body>
 </html>
