@@ -64,6 +64,7 @@ let selectedTaskGroups = new Set();
 let selectedCallAgents = new Set();
 let taskFilterPriority = 'all';
 let taskFilterOutcome = 'all';
+let callFilterMonth = 'all'; // 'all' or 'YYYY-MM'
 let selectedCallWeeks = new Set(); // Multi-week selection Set(weekKeys). Empty = all weeks
 let callFilterWeek = 'all'; // Kept for backwards compatibility ('all', weekKey, or 'multi')
 let lastCallComparisonSummaryText = ''; // Stored formatted text for clipboard copying
@@ -2629,28 +2630,52 @@ function getFilteredCallRecords() {
 }
 
 function setupCallWeekFilters() {
+    const monthContainer = document.getElementById('callMonthPills');
     const container = document.getElementById('callWeekPills');
-    if (!container) return;
 
+    const monthMap = new Map();
     const weekMap = new Map();
     getFilteredCallRecords().forEach(d => {
-        if (!weekMap.has(d.weekKey)) {
-            weekMap.set(d.weekKey, {
-                key: d.weekKey,
-                label: d.weekLabel || d.weekKey,
-                total: 0,
-                ring12: 0
-            });
+        const mk = extractMonthKey(d, 'callStartDate');
+        if (!monthMap.has(mk)) {
+            monthMap.set(mk, { key: mk, label: formatMonthKeyThai(mk), total: 0, ring12: 0 });
         }
-        const w = weekMap.get(d.weekKey);
-        w.total++;
-        if (d.isRing12) w.ring12++;
+        const mObj = monthMap.get(mk);
+        mObj.total++;
+        if (d.isRing12) mObj.ring12++;
+
+        if (callFilterMonth === 'all' || mk === callFilterMonth) {
+            if (!weekMap.has(d.weekKey)) {
+                weekMap.set(d.weekKey, {
+                    key: d.weekKey,
+                    label: d.weekLabel || d.weekKey,
+                    total: 0,
+                    ring12: 0
+                });
+            }
+            const w = weekMap.get(d.weekKey);
+            w.total++;
+            if (d.isRing12) w.ring12++;
+        }
     });
+
+    if (monthContainer) {
+        const sortedMonths = Array.from(monthMap.values()).sort((a, b) => a.key.localeCompare(b.key));
+        let mHtml = `<button class="call-week-btn ${callFilterMonth === 'all' ? 'active' : ''}" data-month="all" onclick="setCallMonthFilter('all')">All Months (ทุกเดือน)</button>`;
+        sortedMonths.forEach(m => {
+            const badge = m.ring12 > 0 ? ` <span class="text-red-500 font-bold">(${m.ring12} 🔴)</span>` : '';
+            mHtml += `<button class="call-week-btn ${callFilterMonth === m.key ? 'active' : ''}" data-month="${m.key}" onclick="setCallMonthFilter('${m.key}')">${m.label}${badge}</button>`;
+        });
+        monthContainer.innerHTML = mHtml;
+    }
+
+    if (!container) return;
 
     const sortedWeeks = Array.from(weekMap.values()).sort((a, b) => a.key.localeCompare(b.key));
     const isAll = selectedCallWeeks.size === 0;
+    const allWeeksLabel = callFilterMonth === 'all' ? 'All Weeks (ผลรวมทั้งหมด)' : `All Weeks (${formatMonthKeyThai(callFilterMonth)})`;
 
-    let html = `<button class="call-week-btn ${isAll ? 'active' : ''}" data-week="all" onclick="resetCallWeekFilter()">All Weeks (ผลรวมทั้งหมด)</button>`;
+    let html = `<button class="call-week-btn ${isAll ? 'active' : ''}" data-week="all" onclick="resetCallWeekFilter()">${allWeeksLabel}</button>`;
 
     sortedWeeks.forEach(w => {
         const isSelected = selectedCallWeeks.has(w.key);
@@ -2681,6 +2706,15 @@ function setupCallWeekFilters() {
         }
     }
 }
+
+window.setCallMonthFilter = function(monthKey) {
+    callTablePage = 1;
+    callFilterMonth = monthKey;
+    selectedCallWeeks.clear();
+    callFilterWeek = 'all';
+    setupCallWeekFilters();
+    updateCallDashboardView();
+};
 
 window.handleCallWeekClick = function(event, weekKey) {
     if (event && (event.altKey || event.metaKey)) {
@@ -2791,8 +2825,11 @@ function updateCallDashboardView() {
 
     const searchQuery = (document.getElementById('callSearchInput')?.value || '').trim().toLowerCase();
 
-    // Base filter by week (excluding Khelps_Expert)
+    // Base filter by month & week (excluding Khelps_Expert)
     let weekFiltered = activeCallData;
+    if (callFilterMonth !== 'all') {
+        weekFiltered = weekFiltered.filter(d => extractMonthKey(d, 'callStartDate') === callFilterMonth);
+    }
     if (selectedCallWeeks.size > 0) {
         weekFiltered = weekFiltered.filter(d => selectedCallWeeks.has(d.weekKey));
     }
